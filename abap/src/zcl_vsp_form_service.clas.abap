@@ -666,7 +666,7 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
         AND laiso <> space.
       DATA(lv_language) = VALUE spras( ).
       TRY.
-          lv_language = to_spras( ls_language-laiso ).
+          lv_language = to_spras( CONV string( ls_language-laiso ) ).
         CATCH zcx_vsp_form.
           CONTINUE.
       ENDTRY.
