@@ -47,7 +47,13 @@ CLASS zcl_vsp_form_service DEFINITION
       END OF ty_form_data,
       ty_form_data_tt TYPE STANDARD TABLE OF ty_form_data WITH DEFAULT KEY,
       ty_languages    TYPE STANDARD TABLE OF spras WITH DEFAULT KEY,
-      ty_header_captions TYPE STANDARD TABLE OF stxfadmt WITH DEFAULT KEY.
+      ty_header_captions TYPE STANDARD TABLE OF stxfadmt WITH DEFAULT KEY,
+      BEGIN OF ty_ssf_iso_language,
+        spras TYPE spras,
+        laiso TYPE laiso,
+      END OF ty_ssf_iso_language,
+      ty_ssf_iso_languages TYPE STANDARD TABLE OF ty_ssf_iso_language WITH DEFAULT KEY,
+      ty_ssf_text_rows TYPE STANDARD TABLE OF stxftxt WITH DEFAULT KEY.
 
     TYPES:
       BEGIN OF ty_request,
@@ -103,6 +109,22 @@ CLASS zcl_vsp_form_service DEFINITION
       IMPORTING iv_name    TYPE tdsfname
                 io_form    TYPE REF TO if_ixml_element
                 it_headers TYPE ty_header_captions.
+
+    METHODS ssf_alternate_iso
+      IMPORTING iv_master           TYPE spras
+                it_languages        TYPE ty_ssf_iso_languages
+      RETURNING VALUE(rv_iso)       TYPE string.
+
+    METHODS ssf_read_text_rows
+      IMPORTING iv_name             TYPE tdsfname
+                io_form             TYPE REF TO if_ixml_element
+      RETURNING VALUE(rt_rows)      TYPE ty_ssf_text_rows
+      RAISING   zcx_vsp_form.
+
+    METHODS ssf_text_rows_preserved
+      IMPORTING it_expected         TYPE ty_ssf_text_rows
+                it_actual           TYPE ty_ssf_text_rows
+      RETURNING VALUE(rv_preserved) TYPE abap_bool.
 
     " --- SAPscript
     METHODS form_read
@@ -558,10 +580,28 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    DATA(lt_expected_text) = ssf_read_text_rows( iv_name = lv_name io_form = lo_sf_el ).
+    IF lt_expected_text IS NOT INITIAL.
+      DATA lt_iso_languages TYPE ty_ssf_iso_languages.
+      SELECT spras, laiso
+        FROM t002
+        WHERE laiso <> @space
+        ORDER BY laiso
+        INTO TABLE @lt_iso_languages.
+      DATA(lv_upload_iso) = ssf_alternate_iso( iv_master = lv_master it_languages = lt_iso_languages ).
+      IF lv_upload_iso IS INITIAL.
+        fail( iv_code = 'SAVE_FAILED'
+              iv_text = |Smart Form { lv_name }: no supported alternate ISO language is available to import its text| ).
+      ENDIF.
+      " XML_UPLOAD übernimmt T_TEXT nur, wenn sf:language von lv_master abweicht.
+      lo_sf_el->set_attribute_ns( name = 'sf:language' value = lv_upload_iso ).
+    ENDIF.
+
     rs_result-created = xsdbool( lv_exists = abap_false ).
     IF rs_result-created = abap_true.
       tadir_insert( iv_type = c_ssfo iv_name = lv_name iv_package = lv_package iv_language = lv_master ).
     ENDIF.
+    DATA lt_saved_text TYPE ty_ssf_text_rows.
     DATA lt_header_captions TYPE ty_header_captions.
     SELECT * FROM stxfadmt WHERE formname = @lv_name INTO TABLE @lt_header_captions.
 
@@ -607,8 +647,93 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
         ENDIF.
         RAISE EXCEPTION lx_failed.
     ENDTRY.
+
+    IF lt_expected_text IS NOT INITIAL.
+      SELECT *
+        FROM stxftxt
+        WHERE formname = @lv_name
+        INTO TABLE @lt_saved_text.
+      IF ssf_text_rows_preserved( it_expected = lt_expected_text it_actual = lt_saved_text ) = abap_false.
+        fail( iv_code = 'SAVE_FAILED'
+              iv_text = |Smart Form { lv_name }: stored T_TEXT rows differ from the submitted content| ).
+      ENDIF.
+    ENDIF.
   ENDMETHOD.
 
+  METHOD ssf_alternate_iso.
+    LOOP AT it_languages INTO DATA(ls_language)
+      WHERE spras <> iv_master
+        AND laiso <> space.
+      DATA(lv_language) = VALUE spras( ).
+      TRY.
+          lv_language = to_spras( ls_language-laiso ).
+        CATCH zcx_vsp_form.
+          CONTINUE.
+      ENDTRY.
+      IF lv_language = ls_language-spras.
+        rv_iso = ls_language-laiso.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
+
+
+  METHOD ssf_read_text_rows.
+    DATA(lo_lists) = io_form->get_elements_by_tag_name( name = 'T_TEXT' ).
+    DO lo_lists->get_length( ) TIMES.
+      DATA(lo_item) = lo_lists->get_item( sy-index - 1 )->get_first_child( ).
+      WHILE lo_item IS BOUND.
+        IF lo_item->get_name( ) = 'item'.
+          DATA(ls_text) = VALUE stxftxt( formname = iv_name ).
+          DATA(lo_field) = lo_item->get_first_child( ).
+          WHILE lo_field IS BOUND.
+            CASE lo_field->get_name( ).
+              WHEN 'SPRAS'.    ls_text-spras    = lo_field->get_value( ).
+              WHEN 'TXTYPE'.   ls_text-txtype   = lo_field->get_value( ).
+              WHEN 'FORMNAME'.
+                IF lo_field->get_value( ) <> iv_name.
+                  fail( iv_code = 'INVALID_CONTENT'
+                        iv_text = |Smart Form { iv_name }: T_TEXT contains another form name| ).
+                ENDIF.
+              WHEN 'INAME'.    ls_text-iname    = lo_field->get_value( ).
+              WHEN 'VARI'.     ls_text-vari     = lo_field->get_value( ).
+              WHEN 'LINENR'.   ls_text-linenr   = lo_field->get_value( ).
+              WHEN 'TDFORMAT'. ls_text-tdformat = lo_field->get_value( ).
+              WHEN 'TDLINE'.   ls_text-tdline   = lo_field->get_value( ).
+            ENDCASE.
+            lo_field = lo_field->get_next( ).
+          ENDWHILE.
+          IF ls_text-spras IS INITIAL OR ls_text-txtype IS INITIAL
+             OR ls_text-iname IS INITIAL OR ls_text-linenr IS INITIAL.
+            fail( iv_code = 'INVALID_CONTENT'
+                  iv_text = |Smart Form { iv_name }: T_TEXT row is missing a key field| ).
+          ENDIF.
+          APPEND ls_text TO rt_rows.
+        ENDIF.
+        lo_item = lo_item->get_next( ).
+      ENDWHILE.
+    ENDDO.
+  ENDMETHOD.
+
+
+  METHOD ssf_text_rows_preserved.
+    rv_preserved = abap_true.
+    LOOP AT it_expected INTO DATA(ls_expected).
+      READ TABLE it_actual TRANSPORTING NO FIELDS
+        WITH KEY spras    = ls_expected-spras
+                 txtype   = ls_expected-txtype
+                 formname = ls_expected-formname
+                 iname    = ls_expected-iname
+                 vari     = ls_expected-vari
+                 linenr   = ls_expected-linenr
+                 tdformat = ls_expected-tdformat
+                 tdline   = ls_expected-tdline.
+      IF sy-subrc <> 0.
+        rv_preserved = abap_false.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+  ENDMETHOD.
 
 
   METHOD ssf_restore_captions.

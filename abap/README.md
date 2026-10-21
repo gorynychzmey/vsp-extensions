@@ -6,6 +6,12 @@ ZADT_VSP's WebSocket handler (domain `form`). It reads and writes Smart Forms
 Adobe forms and interfaces (the SFP XML, layouts as XDP), through the APIs
 the form editors use.
 
+Smart Form text rows are persisted separately in `STXFTXT`. When writing
+`T_TEXT`, the service uses a different supported ISO upload marker while
+keeping the form's master language for `XML_UPLOAD` and `STORE`, then verifies
+the submitted rows after the commit. A missing or changed row returns
+`SAVE_FAILED`.
+
 | Class | What it is |
 |---|---|
 | `ZCL_VSP_FORM_SERVICE` | the service: `info`, `read`, `write` |

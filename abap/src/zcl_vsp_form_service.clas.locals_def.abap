@@ -1,0 +1,2 @@
+CLASS ltc_vsp_form_service DEFINITION DEFERRED.
+CLASS zcl_vsp_form_service DEFINITION LOCAL FRIENDS ltc_vsp_form_service.
