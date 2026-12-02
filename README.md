@@ -38,8 +38,10 @@ transportable-edit policy apply as for a built-in write.
 
 ## Transport import
 
-The import calls `CTS_API_IMPORT_CHANGE_REQUEST` in the connected system
-itself, so it always imports there and nowhere else. It is off unless the
+The import calls `TMS_MGR_IMPORT_TR_REQUEST` in the connected system
+itself, so it always imports there and nowhere else. Like STMS it leaves
+`iv_no_delivery` empty, so tp forwards the request into the import queue of the
+next system (Q11 to P10); `CTS_API_IMPORT_CHANGE_REQUEST` cannot do that. It is off unless the
 system's entry in `.vsp.json` allows it:
 
 ```json

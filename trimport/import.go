@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,12 +14,13 @@ import (
 )
 
 // Importing a released request is what STMS_IMPORT does in the target system.
-// CTS_API_IMPORT_CHANGE_REQUEST is SAP's remote-enabled CTS API for it: it
-// hands the request to TMS, which runs tp. Called in the target system itself,
-// TMS works locally under the caller's own logon. Called from the domain
-// controller for another system, TMS needs that system's TMSSUP destination,
-// which asks for a logon a remote call cannot give -- so ImportRequests always
-// imports into the system it is connected to.
+// TMS_MGR_IMPORT_TR_REQUEST is the function behind it: it runs tp and, with
+// iv_no_delivery empty, forwards the request into the import queue of the next
+// system (Q11 to P10). Called in the target system itself, TMS works locally
+// under the caller's own logon. Called from the domain controller for another
+// system, TMS needs that system's TMSSUP destination, which asks for a logon a
+// remote call cannot give -- so ImportRequests always imports into the system
+// it is connected to.
 
 // exports is what a call returns; rfc.Result is one.
 type exports interface {
@@ -32,7 +34,7 @@ type callFn func(ctx context.Context, fm string, in rfc.Params) (exports, error)
 type logFn func(ctx context.Context, requests []string) (map[string][]saprfc.ImportStep, error)
 
 // ImportTimeout is how long an import call may run. tp works while
-// CTS_API_IMPORT_CHANGE_REQUEST waits, and a production import can take many
+// TMS_MGR_IMPORT_TR_REQUEST waits, and a production import can take many
 // minutes; a client that gives up after the library's default of 30 s
 // reports a failure for an import that goes on to finish.
 const ImportTimeout = 60 * time.Minute
@@ -126,26 +128,18 @@ func importRequests(ctx context.Context, call callFn, readLog logFn, requests []
 		return nil, fmt.Errorf("reading TPALOG before the import: %w", err)
 	}
 
-	in := rfc.Params{"SYSTEM": sid, "CLIENT": client}
-	var table []map[string]any
-	for _, r := range reqs {
-		table = append(table, map[string]any{"REQUEST": r})
-	}
-	in["REQUESTS"] = table
-	out, err := call(ctx, "CTS_API_IMPORT_CHANGE_REQUEST", in)
-	if err != nil {
-		return nil, fmt.Errorf("CTS_API_IMPORT_CHANGE_REQUEST: %w", err)
-	}
+	domain := tmsDomain(ctx, call, sid)
 
-	res := &ImportResult{
-		System:  sid,
-		Client:  client,
-		RetCode: strings.TrimSpace(fmt.Sprint(out.Get("RETCODE"))),
-		Message: strings.TrimSpace(fmt.Sprint(out.Get("MESSAGE"))),
-	}
+	res := &ImportResult{System: sid, Client: client, RetCode: "000"}
 	perRequest := map[string]string{}
-	for _, row := range out.Table("REQUESTS") {
-		perRequest[strings.TrimSpace(fmt.Sprint(row["REQUEST"]))] = strings.TrimSpace(fmt.Sprint(row["RETCODE"]))
+	for _, r := range reqs {
+		code, msg := importOne(ctx, call, r, sid, domain, client)
+		perRequest[r] = code.request
+		if code.overall != "000" {
+			res.RetCode, res.Message = code.overall, msg
+			break // like STMS, stop at the first request that fails
+		}
+		res.Message = msg
 	}
 
 	after, lerr := readLog(ctx, reqs)
@@ -175,6 +169,72 @@ func importRequests(ctx context.Context, call callFn, readLog logFn, requests []
 	return res, nil
 }
 
+// tmsDomain is the TMS domain of the system; empty when TMS does not say, which
+// TMS accepts as "the local domain".
+func tmsDomain(ctx context.Context, call callFn, sid string) string {
+	out, err := call(ctx, "TMS_CFG_READ_CONFIGURATION", rfc.Params{"IV_SYSTEM": sid, "IV_ONLY_ACTIVE": "X"})
+	if err != nil {
+		return ""
+	}
+	if m, ok := out.Get("ES_SYS").(map[string]any); ok {
+		return strings.TrimSpace(fmt.Sprint(m["DOMNAM"]))
+	}
+	return ""
+}
+
+// importCodes are the codes of one request's import: request is the code for
+// that request (000, 008 or 012), overall the code of the import (see retCodeText).
+type importCodes struct{ request, overall string }
+
+// importOne imports a request the way STMS does: TMS_MGR_IMPORT_TR_REQUEST with
+// iv_no_delivery empty, so that tp forwards the request to the systems after this
+// one -- the import queue of production. CTS_API_IMPORT_CHANGE_REQUEST cannot do
+// that: it goes through TMS_MGR_IMPORT_TR_PROPOSAL, which always imports with
+// iv_no_delivery set.
+func importOne(ctx context.Context, call callFn, req, sid, domain, client string) (importCodes, string) {
+	// The request has to be in the queue of the target. Releasing puts it there;
+	// adding it again is what the proposal API did, and is harmless.
+	fwd, err := call(ctx, "TMS_MGR_FORWARD_TR_REQUEST", rfc.Params{
+		"IV_REQUEST": req, "IV_SOURCE": req[:min(3, len(req))], "IV_SRCDOM": domain,
+		"IV_TARGET": sid, "IV_TARDOM": domain, "IV_TARCLI": client,
+		"IV_MONITOR": "X", "IV_NO_DELIVERY": "X",
+	})
+	if err != nil {
+		return importCodes{"008", "008"}, fmt.Sprintf("TMS_MGR_FORWARD_TR_REQUEST: %v", err)
+	}
+	if msg, failed := alertError(fwd); failed {
+		return importCodes{"012", "012"}, msg
+	}
+
+	out, err := call(ctx, "TMS_MGR_IMPORT_TR_REQUEST", rfc.Params{
+		"IV_SYSTEM": sid, "IV_DOMAIN": domain, "IV_REQUEST": req, "IV_CLIENT": client,
+		"IV_IMPORT_AGAIN": "X", "IV_MONITOR": "X",
+	})
+	if err != nil {
+		return importCodes{"008", "008"}, fmt.Sprintf("TMS_MGR_IMPORT_TR_REQUEST: %v", err)
+	}
+	msg, failed := alertError(out)
+	rc, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(out.Get("EV_TP_RET_CODE"))))
+	switch {
+	case rc > 8:
+		return importCodes{"012", "010"}, msg
+	case rc == 8:
+		return importCodes{"008", "009"}, msg
+	case failed:
+		return importCodes{"012", "012"}, msg
+	}
+	return importCodes{"000", "000"}, fmt.Sprintf("Request %s imported into system %s client %s", req, sid, client)
+}
+
+// alertError reports a TMS alert of severity error (ES_EXCEPTION) with its text.
+func alertError(out exports) (string, bool) {
+	a, ok := out.Get("ES_EXCEPTION").(map[string]any)
+	if !ok || strings.TrimSpace(fmt.Sprint(a["SEVERITY"])) != "E" {
+		return "", false
+	}
+	return strings.TrimSpace(fmt.Sprint(a["TEXT"])), true
+}
+
 func containsStep(steps []saprfc.ImportStep, s saprfc.ImportStep) bool {
 	for _, x := range steps {
 		if x == s {
@@ -184,7 +244,7 @@ func containsStep(steps []saprfc.ImportStep, s saprfc.ImportStep) bool {
 	return false
 }
 
-// retCodeText explains CTS_API_IMPORT_CHANGE_REQUEST's RETCODE.
+// retCodeText explains the RETCODE of an import.
 func retCodeText(rc string) string {
 	switch rc {
 	case "000":
