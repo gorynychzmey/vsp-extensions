@@ -322,8 +322,12 @@ func importItems(ctx context.Context, call callFn, readLog logFn, reqs []string,
 	if err != nil {
 		return nil, fmt.Errorf("reading TPALOG before the import: %w", err)
 	}
+	ids := make([]any, len(reqs))
+	for i, r := range reqs {
+		ids[i] = r
+	}
 	out, err := call(ctx, "SCTS_API_IMPORT_TRANSP_ITEMS", rfc.Params{
-		"TRANSPORT_ITEM_IDS": reqs,
+		"TRANSPORT_ITEM_IDS": ids,
 		"IMPORT_SYSTEM":      systemParam(system, domain),
 	})
 	if err != nil {
