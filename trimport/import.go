@@ -169,19 +169,15 @@ func importRequests(ctx context.Context, call callFn, readLog logFn, requests []
 	return res, nil
 }
 
-// tmsDomain is the TMS domain of the system, read from TMSCSYS (TMS_CFG_READ_CONFIGURATION
-// is not remote-enabled); empty when it cannot be read.
+// tmsDomain is the TMS domain of the system; empty when TMS does not say, which
+// TMS accepts as "the local domain".
 func tmsDomain(ctx context.Context, call callFn, sid string) string {
-	out, err := call(ctx, "RFC_READ_TABLE", rfc.Params{
-		"QUERY_TABLE": "TMSCSYS",
-		"OPTIONS":     []map[string]any{{"TEXT": "SYSNAM = '" + sid + "'"}},
-		"FIELDS":      []map[string]any{{"FIELDNAME": "DOMNAM"}},
-	})
+	out, err := call(ctx, "TMS_CFG_READ_CONFIGURATION", rfc.Params{"IV_SYSTEM": sid, "IV_ONLY_ACTIVE": "X"})
 	if err != nil {
 		return ""
 	}
-	for _, row := range out.Table("DATA") {
-		return strings.TrimSpace(fmt.Sprint(row["WA"]))
+	if m, ok := out.Get("ES_SYS").(map[string]any); ok {
+		return strings.TrimSpace(fmt.Sprint(m["DOMNAM"]))
 	}
 	return ""
 }

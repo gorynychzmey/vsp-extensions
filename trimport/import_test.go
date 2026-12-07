@@ -39,8 +39,8 @@ func (s *fakeSystem) call(_ context.Context, fm string, in rfc.Params) (exports,
 	switch fm {
 	case "RFC_SYSTEM_INFO":
 		return fakeExports{scalars: map[string]any{"RFCSI_EXPORT": map[string]any{"RFCSYSID": s.sid}}}, nil
-	case "RFC_READ_TABLE":
-		return fakeExports{tables: map[string][]map[string]any{"DATA": {{"WA": "DOMAIN_TEST"}}}}, nil
+	case "TMS_CFG_READ_CONFIGURATION":
+		return fakeExports{scalars: map[string]any{"ES_SYS": map[string]any{"DOMNAM": "DOMAIN_TEST"}}}, nil
 	case "TMS_MGR_FORWARD_TR_REQUEST":
 		return fakeExports{}, nil
 	case "TMS_MGR_IMPORT_TR_REQUEST":
