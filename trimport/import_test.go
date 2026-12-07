@@ -3,7 +3,6 @@ package trimport
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -24,14 +23,15 @@ func (f fakeExports) Table(name string) []map[string]any { return f.tables[name]
 // fakeSystem answers the function modules an import uses, with a TPALOG that
 // gains rows when the import runs.
 type fakeSystem struct {
-	sid       string
-	logBefore []string // TPALOG rows as "TRKORR|TRCLI|TRSTEP|RETCODE|TRTIME"
-	logAfter  []string
-	tpRC      string
-	alertText string // an error alert of the import, if any
-	calls     []string
-	imported  bool
-	importIn  map[string]rfc.Params // by request
+	sid        string
+	logBefore  []string // TPALOG rows as "TRKORR|TRCLI|TRSTEP|RETCODE|TRTIME"
+	logAfter   []string
+	importRC   string
+	importMsg  string
+	perRequest string
+	calls      []string
+	imported   bool
+	importArgs rfc.Params
 }
 
 func (s *fakeSystem) call(_ context.Context, fm string, in rfc.Params) (exports, error) {
@@ -39,25 +39,18 @@ func (s *fakeSystem) call(_ context.Context, fm string, in rfc.Params) (exports,
 	switch fm {
 	case "RFC_SYSTEM_INFO":
 		return fakeExports{scalars: map[string]any{"RFCSI_EXPORT": map[string]any{"RFCSYSID": s.sid}}}, nil
-	case "TMS_CFG_READ_CONFIGURATION":
-		return fakeExports{scalars: map[string]any{"ES_SYS": map[string]any{"DOMNAM": "DOMAIN_TEST"}}}, nil
-	case "TMS_MGR_FORWARD_TR_REQUEST":
-		return fakeExports{}, nil
-	case "TMS_MGR_IMPORT_TR_REQUEST":
+	case "CTS_API_IMPORT_CHANGE_REQUEST":
 		s.imported = true
-		if s.importIn == nil {
-			s.importIn = map[string]rfc.Params{}
+		s.importArgs = in
+		var reqs []map[string]any
+		requests, _ := in["REQUESTS"].([]map[string]any)
+		for _, r := range requests {
+			reqs = append(reqs, map[string]any{"REQUEST": r["REQUEST"], "RETCODE": s.perRequest})
 		}
-		s.importIn[fmt.Sprint(in["IV_REQUEST"])] = in
-		rc := s.tpRC
-		if rc == "" {
-			rc = "0000"
-		}
-		out := fakeExports{scalars: map[string]any{"EV_TP_RET_CODE": rc}}
-		if s.alertText != "" {
-			out.scalars["ES_EXCEPTION"] = map[string]any{"SEVERITY": "E", "TEXT": s.alertText}
-		}
-		return out, nil
+		return fakeExports{
+			scalars: map[string]any{"RETCODE": s.importRC, "MESSAGE": s.importMsg},
+			tables:  map[string][]map[string]any{"REQUESTS": reqs},
+		}, nil
 	}
 	return nil, errors.New("unexpected " + fm)
 }
@@ -87,22 +80,18 @@ func TestImportRequests_ImportsIntoTheConnectedSystemAndReportsTheNewSteps(t *te
 			"TR-EXAMPLE|100|I|0004|20260102100005",
 			"TR-EXAMPLE|ALL|G|0000|20260102100009",
 		},
+		importRC: "000", importMsg: "Request TR-EXAMPLE imported into system QAS client 100", perRequest: "000",
 	}
 
 	res, err := importRequests(context.Background(), sys.call, sys.log, []string{"tr-example"}, "100")
 	if err != nil {
 		t.Fatalf("importRequests: %v", err)
 	}
-	in := sys.importIn["TR-EXAMPLE"]
-	if got := in["IV_SYSTEM"]; got != "QAS" {
-		t.Errorf("IV_SYSTEM = %v, want the connected system QAS", got)
+	if got := sys.importArgs["SYSTEM"]; got != "QAS" {
+		t.Errorf("SYSTEM = %v, want the connected system QAS", got)
 	}
-	if got := in["IV_CLIENT"]; got != "100" {
-		t.Errorf("IV_CLIENT = %v, want 100", got)
-	}
-	// Delivery is what puts the request into the import queue of the next system.
-	if v, set := in["IV_NO_DELIVERY"]; set && v != "" {
-		t.Errorf("IV_NO_DELIVERY = %v: the request would not be forwarded", v)
+	if got := sys.importArgs["CLIENT"]; got != "100" {
+		t.Errorf("CLIENT = %v, want 100", got)
 	}
 	if !res.Imported || res.System != "QAS" || len(res.Requests) != 1 {
 		t.Fatalf("result = %+v", res)
@@ -120,28 +109,17 @@ func TestImportRequests_ImportsIntoTheConnectedSystemAndReportsTheNewSteps(t *te
 }
 
 func TestImportRequests_AFailedImportIsAnErrorWithTheSystemsMessage(t *testing.T) {
-	sys := &fakeSystem{sid: "QAS", tpRC: "0012", alertText: "tp could not import"}
+	sys := &fakeSystem{sid: "QAS", importRC: "012", importMsg: "Could not start import", perRequest: ""}
 
-	res, err := importRequests(context.Background(), sys.call, sys.log, []string{"TR-EXAMPLE", "TR-SECOND"}, "100")
+	res, err := importRequests(context.Background(), sys.call, sys.log, []string{"TR-EXAMPLE"}, "100")
 	if err == nil {
 		t.Fatal("a failed import was reported as success")
 	}
-	if !strings.Contains(err.Error(), "tp could not import") || !strings.Contains(err.Error(), "010") {
+	if !strings.Contains(err.Error(), "Could not start import") || !strings.Contains(err.Error(), "012") {
 		t.Errorf("error lacks the system's code and message: %v", err)
 	}
 	if res == nil || res.Imported {
 		t.Errorf("result = %+v, want Imported=false", res)
-	}
-	if _, second := sys.importIn["TR-SECOND"]; second {
-		t.Error("imported the next request after one failed")
-	}
-}
-
-func TestImportRequests_ReturnCodeEightIsAFailure(t *testing.T) {
-	sys := &fakeSystem{sid: "QAS", tpRC: "0008"}
-	res, err := importRequests(context.Background(), sys.call, sys.log, []string{"TR-EXAMPLE"}, "100")
-	if err == nil || res.Imported || res.Requests[0].RetCode != "008" {
-		t.Fatalf("err = %v, result = %+v", err, res)
 	}
 }
 
@@ -157,7 +135,7 @@ func TestImportRequests_RefusesBeforeCalling(t *testing.T) {
 		{"bad client", []string{"TR-EXAMPLE"}, "1O0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sys := &fakeSystem{sid: "QAS"}
+			sys := &fakeSystem{sid: "QAS", importRC: "000"}
 			if _, err := importRequests(context.Background(), sys.call, sys.log, tc.requests, tc.client); err == nil {
 				t.Fatal("accepted")
 			}

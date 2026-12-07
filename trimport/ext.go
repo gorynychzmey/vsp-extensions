@@ -52,7 +52,7 @@ func (Extension) Actions() []mcpext.Action {
 
 func (Extension) Help() string {
 	return `Import released requests into this server's own system, as STMS_IMPORT does there (TMS over classic
-RFC, TMS_MGR_IMPORT_TR_REQUEST). Off unless the system allows it ("transport-import": {"allow": true}
+RFC, CTS_API_IMPORT_CHANGE_REQUEST). Off unless the system allows it ("transport-import": {"allow": true}
 under "extensions" in its .vsp.json entry); needs --enable-transports, and allowed_transports limits
 the requests:
   SAP(action="import", target="TRANSPORT D01K900001")
@@ -69,7 +69,7 @@ func (Extension) Commands(env mcpext.EnvFunc) []mcpext.Command {
 		Use:   "import <REQUEST> [REQUEST ...]",
 		Short: "Import released requests into this system, as STMS_IMPORT does there (classic RFC)",
 		Long: `Import released requests into the system named by -s, in its client or
---client, through TMS -- TMS_MGR_IMPORT_TR_REQUEST over classic RFC,
+--client, through TMS -- CTS_API_IMPORT_CHANGE_REQUEST over classic RFC,
 called in that system itself, which is where STMS_IMPORT runs too. From the
 domain controller TMS would need the target's TMSSUP logon, which a remote
 call cannot give, so the target is always the connected system.
