@@ -230,6 +230,16 @@ func applyProfile() error {
 		// disturbed.
 		fmt.Fprintf(os.Stderr, "vspx: --profile %s: ignoring %s\n", name, strings.Join(stray, ", "))
 	}
+	// The systems file is the one the profile came from: a .vsp.json in the
+	// start directory must not shadow its restrictions or pin.
+	if err := os.Setenv("VSP_SYSTEMS_FILE", filepath.Join(home, ".vsp.json")); err != nil {
+		return err
+	}
 	os.Args = append(append([]string{os.Args[0]}, flags...), rest...)
+	if len(stray) > 0 {
+		// The resolved command line carries no --profile, so the new image
+		// runs vsp directly.
+		return reexec(os.Args, os.Environ())
+	}
 	return nil
 }
