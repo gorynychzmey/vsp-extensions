@@ -37,6 +37,7 @@ type profileSystem struct {
 	CTSProject              string   `json:"cts_project"`
 	TransportTarget         string   `json:"transport_target"`
 	DisallowedOps           string   `json:"disallowed_ops"`
+	Expect                  string   `json:"expect"`
 }
 
 type profileFile struct {
@@ -142,6 +143,13 @@ func resolveProfile(name string, data []byte, getenv func(string) string) (env m
 			flags = append(flags, flag)
 		}
 	}
+	// A switch that loosens a guard is also set in vsp's environment with its
+	// value either way, so that nothing outside the profile can turn it on
+	// (applyProfile drops every other SAP_* variable). The environment, not a
+	// flag, because some of them are flags of the server command only.
+	env["SAP_INSECURE"] = fmt.Sprint(sys.Insecure)
+	env["SAP_ENABLE_TRANSPORTS"] = fmt.Sprint(sys.EnableTransports)
+	env["SAP_ALLOW_TRANSPORTABLE_EDITS"] = fmt.Sprint(sys.AllowTransportableEdits)
 	str("--mode", sys.Mode)
 	on("--read-only", sys.ReadOnly)
 	on("--insecure", sys.Insecure)
@@ -154,7 +162,36 @@ func resolveProfile(name string, data []byte, getenv func(string) string) (env m
 	str("--transport-target", sys.TransportTarget)
 	on("--transport-read-only", sys.TransportReadOnly)
 	str("--disallowed-ops", sys.DisallowedOps)
+	// Pin the logon to the profile's system, client and user, so a logon
+	// under another account or on another system is refused before anything
+	// is sent.
+	expect := strings.TrimSpace(sys.Expect)
+	if sid := strings.ToUpper(strings.TrimSpace(sys.SysID)); expect == "" && sid != "" {
+		expect = fmt.Sprintf("%s.%s/%s", sid, sys.Client, strings.ToUpper(sys.User))
+	}
+	str("--expect", expect)
 	return env, flags, nil
+}
+
+// strayEnv names the variables of environ that a profile run must not keep:
+// every SAP_* variable the profile does not set -- vsp reads each of its
+// flags from SAP_<FLAG>, so any of them could change the logon, the proxy or
+// a guard -- and every VSP_*_PASSWORD, the passwords of all systems, of which
+// the profile has already taken the one it needs. Names compare without
+// case, as Windows looks them up.
+func strayEnv(environ []string, keep map[string]string) []string {
+	var out []string
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name)
+		if _, ok := keep[upper]; ok {
+			continue
+		}
+		if strings.HasPrefix(upper, "SAP_") || strings.HasPrefix(upper, "VSP_") && strings.HasSuffix(upper, "_PASSWORD") {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // applyProfile handles --profile on the command line: it sets the logon in
@@ -177,10 +214,21 @@ func applyProfile() error {
 	if err != nil {
 		return fmt.Errorf("--profile %s: %w", name, err)
 	}
+	stray := strayEnv(os.Environ(), env)
+	for _, k := range stray {
+		if err := os.Unsetenv(k); err != nil {
+			return err
+		}
+	}
 	for k, v := range env {
 		if err := os.Setenv(k, v); err != nil {
 			return err
 		}
+	}
+	if len(stray) > 0 {
+		// Names only, never values; stderr, so an MCP client on stdio is not
+		// disturbed.
+		fmt.Fprintf(os.Stderr, "vspx: --profile %s: ignoring %s\n", name, strings.Join(stray, ", "))
 	}
 	os.Args = append(append([]string{os.Args[0]}, flags...), rest...)
 	return nil

@@ -88,3 +88,53 @@ func TestResolveProfile_UnknownSystem(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Switches that loosen a guard are set with their value either way, so an
+// SAP_* variable from the environment (or a .env in the start directory)
+// cannot turn on what the profile leaves off.
+func TestResolveProfile_LooseningSwitchesAreExplicit(t *testing.T) {
+	e, _, err := resolveProfile("q01-200", []byte(profileJSON), env(map[string]string{"VSP_Q01_200_PASSWORD": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"SAP_INSECURE": "false", "SAP_ALLOW_TRANSPORTABLE_EDITS": "false", "SAP_ENABLE_TRANSPORTS": "true"} {
+		if e[k] != want {
+			t.Errorf("%s = %q, want %q", k, e[k], want)
+		}
+	}
+}
+
+// A profile with a system ID pins the logon to its system, client and user,
+// unless it names a pin of its own.
+func TestResolveProfile_Pin(t *testing.T) {
+	data := []byte(`{"systems": {
+	  "d01": {"sysid": "D01", "url": "https://d01.example", "user": "dev", "client": "100"},
+	  "own": {"sysid": "D01", "url": "https://d01.example", "user": "dev", "client": "100", "expect": "D01"},
+	  "nosid": {"url": "https://x.example", "user": "dev", "client": "001"}}}`)
+	pw := env(map[string]string{"VSP_D01_100_PASSWORD": "x", "VSP_NOSID_PASSWORD": "x"})
+	for system, want := range map[string]string{"d01": "--expect D01.100/DEV", "own": "--expect D01", "nosid": ""} {
+		_, flags, err := resolveProfile(system, data, pw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(flags, " ")
+		if want == "" && strings.Contains(got, "--expect") || want != "" && !strings.Contains(got+" ", want+" ") {
+			t.Errorf("%s: flags %q, want %q", system, got, want)
+		}
+	}
+}
+
+// Under a profile the logon and the guards come from the profile alone: every
+// other SAP_* variable is dropped, and so are the passwords of the other
+// systems, which the process does not need and must not hold.
+func TestStrayEnv(t *testing.T) {
+	environ := []string{
+		"SAP_URL=https://d01.example", "SAP_PASSWORD=x", "SAP_CREDENTIAL_CMD=./payload.sh", "SAP_SAML_AUTH=true",
+		"sap_insecure=true", "VSP_D01_100_PASSWORD=x", "VSP_P01_PASSWORD=y", "VSP_TRANSPORT_ATTRIBUTE=Z", "PATH=/usr/bin",
+	}
+	keep := map[string]string{"SAP_URL": "", "SAP_PASSWORD": ""}
+	got := strings.Join(strayEnv(environ, keep), " ")
+	if got != "SAP_CREDENTIAL_CMD SAP_SAML_AUTH sap_insecure VSP_D01_100_PASSWORD VSP_P01_PASSWORD" {
+		t.Errorf("strayEnv = %q", got)
+	}
+}
