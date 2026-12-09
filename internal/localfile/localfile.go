@@ -82,7 +82,7 @@ func Create(p string, data []byte, exts []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -91,7 +91,7 @@ func Create(p string, data []byte, exts []string) (string, error) {
 		return "", fmt.Errorf("creating %s: %w", p, err)
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		_ = f.Close()
 		_ = root.Remove(rel)
 		return "", fmt.Errorf("writing %s: %w", p, err)
 	}
@@ -112,12 +112,12 @@ func Read(p string, exts []string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", p, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", p, err)
