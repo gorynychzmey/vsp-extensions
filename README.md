@@ -117,6 +117,25 @@ The change is an update (`--disallowed-ops U` and `--read-only` refuse it) and
 records into a customizing request, so it needs `enable_transports`, the
 request in `allowed_transports`, and no `transport_read_only`.
 
+## Security notes
+
+- **Local files.** `file_path` in a forms action names a new `.xml` or
+  `.xdp` file inside the directory the server runs in: relative, without
+  `..`, hidden files or directories, or a symbolic link leading out. A read
+  never overwrites a file and is refused in read-only mode or when
+  `--disallowed-ops` names updates; read without `file_path` to get the
+  document in the answer. The `vspx form` command line takes any path: there
+  the operator types it.
+- **`--profile`.** The logon and the guards come from the profile alone.
+  Every other `SAP_*` variable is dropped (a `.env` in the start directory
+  included), and so are the passwords of the other systems. A profile with a
+  `sysid` pins the logon to `SID.CLIENT/USER` (`--expect`), so a logon under
+  another account or on another system is refused before anything is sent;
+  set `"expect"` in the profile to pin differently.
+- **Releases** carry SLSA build provenance:
+  `gh attestation verify vspx-<version>-<os>-<arch> --repo gorynychzmey/vsp-extensions`
+  shows the commit and workflow that built a binary.
+
 ## Build
 
 ```bash

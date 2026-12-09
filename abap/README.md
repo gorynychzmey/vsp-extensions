@@ -24,6 +24,9 @@ the submitted rows after the commit. A missing or changed row returns
    uses `ZCL_VSP_UTILS`.
 2. Pull this folder with abapGit into a package of your own (for example
    `ZBC_VSP_FORMS`), not into ZADT_VSP's: the two are updated independently.
+   Pull a release tag (`vX.Y.Z.S`), not a branch, so the system holds the
+   code that was reviewed and released with the matching vspx, and check the
+   commit abapGit shows against the tag on GitHub.
 3. Register the service in `ZCL_VSP_APC_HANDLER`'s constructor:
 
    ```abap
