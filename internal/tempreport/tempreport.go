@@ -4,7 +4,8 @@
 // modules that end an HTTP session or a WebSocket bridge the moment they touch
 // anything GUI-shaped. For those the extensions write the sequence into a
 // temporary report in $TMP, run it as a background job and read the outcome
-// from the job log. This package is that report's life cycle.
+// from the job log. This package is that report's life cycle; the job runs
+// over ADT (HTTPSRunner) or classic RFC (RFCRunner).
 package tempreport
 
 import (
@@ -21,7 +22,8 @@ import (
 
 // Runner is what a temporary report needs beyond ADT: running a report as a
 // background job and returning the texts of its job log, and reading a table.
-// RFCRunner implements it over RFC (XBP, RFC_READ_TABLE).
+// HTTPSRunner implements it over ADT (class runner, data preview), RFCRunner
+// over classic RFC (XBP, RFC_READ_TABLE).
 type Runner interface {
 	RunReport(ctx context.Context, program string) ([]string, error)
 	ReadTable(ctx context.Context, table, where string, fields []string, max int) ([]map[string]string, error)
@@ -34,7 +36,7 @@ var ErrJobNotEnded = errors.New("the background job has not ended")
 
 // Prefixes are the names the extensions give their temporary reports. Only
 // these, followed by the creation time, are ever swept.
-var Prefixes = []string{"ZTEMP_SXCI_", "ZTEMP_SXCD_", "ZTEMP_SEGM_", "ZTEMP_IEXT_", "ZTEMP_TROW_"}
+var Prefixes = []string{"ZTEMP_SXCI_", "ZTEMP_SXCD_", "ZTEMP_SEGM_", "ZTEMP_IEXT_", "ZTEMP_TROW_", launcherPrefix}
 
 // maxAge is how old a temporary report must be before a later run takes it
 // for one left behind. No job waits nearly this long.
@@ -202,11 +204,16 @@ func StrandedLockAdvice(objectURL string, unlockErr error) string {
 // deleteReport deletes one temporary report on a context that outlives the
 // caller's.
 func deleteReport(ctx context.Context, c *adt.Client, prog string) error {
+	return deleteTemp(ctx, c, reportURL(prog), "DeleteTemporaryReport")
+}
+
+// deleteTemp deletes one temporary object in $TMP on a context that
+// outlives the caller's.
+func deleteTemp(ctx context.Context, c *adt.Client, objectURL, opName string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
-	objectURL := reportURL(prog)
 	ctx, err := c.PrepareMutation(ctx, adt.MutationContext{
-		Op: adt.OpDelete, OpName: "DeleteTemporaryReport", ObjectURL: objectURL, Package: "$TMP",
+		Op: adt.OpDelete, OpName: opName, ObjectURL: objectURL, Package: "$TMP",
 	})
 	if err != nil {
 		return err
@@ -241,14 +248,29 @@ func sweep(ctx context.Context, c *adt.Client, run Runner, current string) []str
 	if user == "" {
 		return nil
 	}
-	where := fmt.Sprintf("PGMID = 'R3TR' AND OBJECT = 'PROG' AND DEVCLASS = '$TMP' AND AUTHOR = '%s' AND OBJ_NAME LIKE 'ZTEMP_%%'",
+	where := fmt.Sprintf("PGMID = 'R3TR' AND OBJECT IN ('PROG', 'CLAS') AND DEVCLASS = '$TMP' AND AUTHOR = '%s' AND OBJ_NAME LIKE 'ZTEMP_%%'",
 		strings.ReplaceAll(user, "'", "''"))
-	rows, err := run.ReadTable(ctx, "TADIR", where, []string{"OBJ_NAME"}, 0)
+	rows, err := run.ReadTable(ctx, "TADIR", where, []string{"OBJECT", "OBJ_NAME"}, 0)
 	if err != nil {
 		return []string{fmt.Sprintf("looking for temporary reports left behind failed: %v", err)}
 	}
+	classes := map[string]bool{}
+	for _, row := range rows {
+		if strings.TrimSpace(row["OBJECT"]) == "CLAS" {
+			classes[strings.TrimSpace(row["OBJ_NAME"])] = true
+		}
+	}
 	var warnings []string
 	for _, row := range staleReports(rows, current, time.Now()) {
+		if classes[row] {
+			// A launcher class runs no job itself: nothing to wait for.
+			if err := deleteTemp(ctx, c, adt.GetObjectURL(adt.ObjectTypeClass, row, ""), "DeleteTemporaryClass"); err != nil {
+				warnings = append(warnings, fmt.Sprintf("the temporary class %s, left behind by an earlier run, could not be deleted: %v", row, err))
+				continue
+			}
+			warnings = append(warnings, fmt.Sprintf("deleted the temporary class %s, left behind by an earlier run", row))
+			continue
+		}
 		busy, err := reportInUse(ctx, run, row)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("kept the temporary report %s: cannot tell whether a job still runs it (%v)", row, err))

@@ -24,13 +24,29 @@ extensions and their versions.
 
 Neither SE19 nor WE31/WE30 has an ADT editor or a remote-enabled API. The
 extensions write the steps those transactions take into a temporary report in
-`$TMP`, run it as a background job over RFC (XBP) and read the outcome from the
-job log. The report is deleted afterwards; one left behind by an interrupted
-run is swept by the next. SAP records the objects in the transport request
-itself, as the transactions do.
+`$TMP`, run it as a background job and read the outcome from the job log. The
+report is deleted afterwards; one left behind by an interrupted run is swept
+by the next. SAP records the objects in the transport request itself, as the
+transactions do.
 
-They therefore need vsp's RFC connection (`rfc_host`/`rfc_sysnr` in
-`.vsp.json`) and authorization to schedule background jobs.
+The job is scheduled one of two ways, chosen by the extension's `runner`
+setting (`systems.<name>.extensions.<classic-badi|idoc-types>.runner`):
+
+- `https`: a temporary class run through ADT's class runner
+  (`IF_OO_ADT_CLASSRUN`) schedules the report with `JOB_OPEN` /
+  `SUBMIT ... VIA JOB` / `JOB_CLOSE` and returns its job log; tables are read
+  through ADT's data preview. Everything goes over the ADT connection, so over
+  TLS, and no classic RFC is needed.
+- `rfc`: over classic RFC (XBP, `RFC_READ_TABLE`). Classic RFC is unencrypted;
+  the system's entry must acknowledge that with `"rfc_allow_plaintext": true`.
+- `auto` (default): `https`, falling back to classic RFC only for what HTTPS
+  cannot do on the system -- no `IF_OO_ADT_CLASSRUN` (older releases), or table
+  reads refused by `--block-free-sql` -- and only where classic RFC is allowed.
+  The RFC connection is opened on that fallback, never before.
+
+Either way the report runs as a background job (the steps it replays rely on
+it), so the user needs authorization to schedule and release background jobs
+(`S_BTCH_JOB`).
 
 Every write goes through vsp's own gates: `--read-only` refuses it before
 the handler runs, `--disallowed-ops`, `--allowed-packages` and the
