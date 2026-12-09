@@ -86,6 +86,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ github.ref_name }}
           CORE: ${{ needs.check.outputs.core }}
+          # Public key only; the private key never reaches CI.
+          UPDATE_PUBLIC_KEYS: ${{ vars.VSPX_UPDATE_PUBLIC_KEYS }}
         run: |
           GOOS=${TARGET%/*}
           GOARCH=${TARGET#*/}
@@ -93,7 +95,7 @@ jobs:
           [ "$GOOS" = windows ] && ext=.exe
           mkdir -p dist
           GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=0 go build -trimpath \
-            -ldflags "-X main.Version=$VERSION -X 'main.Commit=${GITHUB_SHA::7}, core $CORE' -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X github.com/gorynychzmey/vsp-extensions/internal/version.Version=$VERSION" \
+            -ldflags "-X main.Version=$VERSION -X 'main.Commit=${GITHUB_SHA::7}, core $CORE' -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X github.com/gorynychzmey/vsp-extensions/internal/version.Version=$VERSION -X main.UpdatePublicKeys=$UPDATE_PUBLIC_KEYS" \
             -o "dist/vspx-$VERSION-$GOOS-$GOARCH$ext" ./cmd/vspx
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -119,8 +121,12 @@ jobs:
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: "dist/vspx-*"
+      # A draft: checksums.txt is signed offline with the release key
+      # (README, "Releases") and checksums.txt.sig added before publishing,
+      # so `vspx update` never sees an unsigned release.
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
+          draft: true
           generate_release_notes: true
           body: "vsp core: ${{ needs.check.outputs.core }}"

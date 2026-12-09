@@ -179,6 +179,28 @@ To release:
    then `GOWORK=off go mod tidy`, and commit.
 3. Tag `vX.Y.Z.S` and push the tag. The release workflow refuses a tag whose
    `X.Y.Z` is not the base of that core.
+4. The workflow leaves a **draft** release. Download its `checksums.txt`,
+   check it against the binaries, sign it with the release key and upload
+   the signature, then publish the draft:
+
+   ```bash
+   gh release download vX.Y.Z.S -p checksums.txt -p 'vspx-*' -D rel && (cd rel && sha256sum -c checksums.txt)
+   openssl pkeyutl -sign -inkey release-signing.pem -rawin -in rel/checksums.txt -out rel/checksums.txt.sig
+   gh release upload vX.Y.Z.S rel/checksums.txt.sig && gh release edit vX.Y.Z.S --draft=false
+   ```
+
+`vspx update` installs only a release whose `checksums.txt` carries a valid
+signature by a key built into the binary. The key pair is made once and the
+private key stays off GitHub (OpenSSL 3):
+
+```bash
+openssl genpkey -algorithm ed25519 -out release-signing.pem      # keep it offline
+openssl pkey -in release-signing.pem -pubout -outform DER | tail -c 32 | base64
+```
+
+The second line prints the public key; store it as the repository variable
+`VSPX_UPDATE_PUBLIC_KEYS` (comma-separated during a key rotation), from
+which the release workflow builds it in.
 
 ## License
 

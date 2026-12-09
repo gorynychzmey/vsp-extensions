@@ -138,3 +138,12 @@ func TestStrayEnv(t *testing.T) {
 		t.Errorf("strayEnv = %q", got)
 	}
 }
+
+func TestAssetNameMatchesTheReleaseWorkflow(t *testing.T) {
+	if got := assetName("v2.60.0.2", "windows", "amd64"); got != "vspx-v2.60.0.2-windows-amd64.exe" {
+		t.Errorf("windows: %q", got)
+	}
+	if got := assetName("v2.60.0.2", "linux", "arm64"); got != "vspx-v2.60.0.2-linux-arm64" {
+		t.Errorf("linux: %q", got)
+	}
+}
