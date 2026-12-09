@@ -11,8 +11,10 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the publish job may write, and only it holds
+# the OIDC token that signs the build provenance.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check:
@@ -20,8 +22,8 @@ jobs:
     outputs:
       core: ${{ steps.core.outputs.describe }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
       - name: Tag format
@@ -71,8 +73,8 @@ jobs:
           - darwin/amd64
           - darwin/arm64
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: true
@@ -93,7 +95,7 @@ jobs:
           GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=0 go build -trimpath \
             -ldflags "-X main.Version=$VERSION -X 'main.Commit=${GITHUB_SHA::7}, core $CORE' -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X github.com/gorynychzmey/vsp-extensions/internal/version.Version=$VERSION" \
             -o "dist/vspx-$VERSION-$GOOS-$GOARCH$ext" ./cmd/vspx
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vspx-${{ strategy.job-index }}
           path: dist/*
@@ -101,13 +103,23 @@ jobs:
   publish:
     needs: [check, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the provenance (Sigstore, keyless)
+      attestations: write  # store it with the repository
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum vspx-* > checksums.txt
-      - uses: softprops/action-gh-release@v2
+      # SLSA build provenance for every binary, signed with this workflow's
+      # identity: `gh attestation verify <file> --repo gorynychzmey/vsp-extensions`
+      # shows which commit and workflow built it.
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: "dist/vspx-*"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
           generate_release_notes: true
