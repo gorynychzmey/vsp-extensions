@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/spf13/cobra"
 
+	"github.com/gorynychzmey/vsp-extensions/internal/localfile"
 	"github.com/gorynychzmey/vsp-extensions/internal/version"
 	"github.com/oisee/vibing-steampunk/pkg/adt"
 	"github.com/oisee/vibing-steampunk/pkg/mcpext"
@@ -48,13 +49,41 @@ func (Extension) Help() string {
   SAP(action="read", target="SFPF ZDEMO_PDF")                   Adobe form without its original-language layout
   SAP(action="read", target="SFPF ZDEMO_PDF", params={"language": "ES"})   the XDP layout of one language
   SAP(action="read", target="SFPI ZDEMO_IF")                    Adobe form interface
-  params: "info": true (package, languages, inactive version), "file_path" (write the document to a file)
+  params: "info": true (package, languages, inactive version), "file_path" (save the document to a new
+  .xml/.xdp file in the working directory; refused in read-only mode, never overwrites)
 
 Write the document as read returns it, changed:
   SAP(action="edit", target="SFPF ZDEMO_PDF", params={"language": "ES", "file_path": "zdemo_es.xdp", "transport": "A4HK900001"})
   SAP(action="edit", target="SFPI ZDEMO_IF", params={"content": "<?xml ...", "test_run": true})
   Adobe forms and interfaces are activated afterwards; a replaced Adobe form that does not activate is put back.
+  file_path names an .xml or .xdp file inside the working directory: relative, no "..", no hidden files.
   SAP(action="create", target="FORM ZDEMO_SCRIPT", params={"file_path": "zdemo.xml", "package": "$TMP"})   also SSFO`
+}
+
+// formFileExts are the files file_path may name: the documents read returns
+// (XML, and XDP for an Adobe layout). Anything else -- scripts, .env,
+// configuration -- is refused.
+var formFileExts = []string{".xml", ".xdp"}
+
+// maxFormFile bounds a document read from file_path.
+const maxFormFile = 16 << 20
+
+// checkLocalWrite refuses saving a document to a local file where the
+// system's safety configuration refuses changes: read-only mode, or a list
+// of disallowed operations that names updates. The action itself is a read,
+// so the core does not gate it; the file it writes is a change all the same.
+func checkLocalWrite(env mcpext.Env, path string) error {
+	if _, err := localfile.Check(path, formFileExts); err != nil {
+		return err
+	}
+	safety := env.ADT().Safety()
+	if safety.ReadOnly {
+		return fmt.Errorf("file_path writes a local file, which read-only mode refuses; read without file_path to get the document in the answer")
+	}
+	if err := safety.CheckOperation(adt.OpUpdate, "SaveFormToFile"); err != nil {
+		return fmt.Errorf("file_path writes a local file: %w; read without file_path to get the document in the answer", err)
+	}
+	return nil
 }
 
 func languageParam(params map[string]any) string {
@@ -82,6 +111,12 @@ func read(ctx context.Context, env mcpext.Env, formType, name string, params map
 	if name == "" {
 		return mcpext.Errorf(`a form name is required: SAP(action="read", target="%s ZDEMO")`, formType), nil
 	}
+	path := mcpext.String(params, "file_path")
+	if path != "" {
+		if err := checkLocalWrite(env, path); err != nil {
+			return mcpext.Errorf("%v", err), nil
+		}
+	}
 	b, err := bridge(ctx, env, "reading a form")
 	if err != nil {
 		return mcpext.Errorf("%v", err), nil
@@ -98,9 +133,9 @@ func read(ctx context.Context, env mcpext.Env, formType, name string, params map
 	if err != nil {
 		return mcpext.Errorf("reading %s %s: %v", formType, name, err), nil
 	}
-	if path := mcpext.String(params, "file_path"); path != "" {
-		if err := os.WriteFile(path, []byte(form.Content), 0o644); err != nil {
-			return mcpext.Errorf("writing %s: %v", path, err), nil
+	if path != "" {
+		if _, err := localfile.Create(path, []byte(form.Content), formFileExts); err != nil {
+			return mcpext.Errorf("%v", err), nil
 		}
 		return mcpext.JSON(map[string]any{
 			"type": form.Type, "name": form.Name, "language": form.Language,
@@ -136,9 +171,9 @@ func write(ctx context.Context, env mcpext.Env, formType, name string, params ma
 	}
 	opts.Content = mcpext.String(params, "content", "source")
 	if path := mcpext.String(params, "file_path"); opts.Content == "" && path != "" {
-		data, err := os.ReadFile(path)
+		data, err := localfile.Read(path, formFileExts, maxFormFile)
 		if err != nil {
-			return mcpext.Errorf("reading %s: %v", path, err), nil
+			return mcpext.Errorf("%v", err), nil
 		}
 		opts.Content = string(data)
 	}
