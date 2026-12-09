@@ -115,9 +115,14 @@ CLASS zcl_vsp_form_service DEFINITION
                 it_languages        TYPE ty_ssf_iso_languages
       RETURNING VALUE(rv_iso)       TYPE string.
 
+    METHODS ssf_set_upload_language
+      IMPORTING io_form             TYPE REF TO if_ixml_element
+                iv_language         TYPE string
+      RETURNING VALUE(rv_language)  TYPE string.
+
     METHODS ssf_read_text_rows
       IMPORTING iv_name             TYPE tdsfname
-                io_form             TYPE REF TO if_ixml_element
+                io_document         TYPE REF TO if_ixml_document
       RETURNING VALUE(rt_rows)      TYPE ty_ssf_text_rows
       RAISING   zcx_vsp_form.
 
@@ -580,7 +585,7 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    DATA(lt_expected_text) = ssf_read_text_rows( iv_name = lv_name io_form = lo_sf_el ).
+    DATA(lt_expected_text) = ssf_read_text_rows( iv_name = lv_name io_document = lo_doc ).
     IF lt_expected_text IS NOT INITIAL.
       DATA lt_iso_languages TYPE ty_ssf_iso_languages.
       SELECT spras, laiso
@@ -594,7 +599,13 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
               iv_text = |Smart Form { lv_name }: no supported alternate ISO language is available to import its text| ).
       ENDIF.
       " XML_UPLOAD übernimmt T_TEXT nur, wenn sf:language von lv_master abweicht.
-      lo_sf_el->set_attribute_ns( name = 'sf:language' value = lv_upload_iso ).
+      DATA(lv_applied_upload_iso) = ssf_set_upload_language(
+        io_form     = lo_sf_el
+        iv_language = lv_upload_iso ).
+      IF lv_applied_upload_iso <> lv_upload_iso.
+        fail( iv_code = 'SAVE_FAILED'
+              iv_text = |Smart Form { lv_name }: could not set the temporary upload language| ).
+      ENDIF.
     ENDIF.
 
     rs_result-created = xsdbool( lv_exists = abap_false ).
@@ -677,9 +688,22 @@ CLASS zcl_vsp_form_service IMPLEMENTATION.
     ENDLOOP.
   ENDMETHOD.
 
+  METHOD ssf_set_upload_language.
+    io_form->set_attribute_ns(
+      name   = 'language'
+      prefix = 'sf'
+      uri    = 'urn:sap-com:SmartForms:2000:internal-structure'
+      value  = iv_language ).
+    rv_language = io_form->get_attribute_ns(
+      name = 'language'
+      uri  = 'urn:sap-com:SmartForms:2000:internal-structure' ).
+  ENDMETHOD.
+
 
   METHOD ssf_read_text_rows.
-    DATA(lo_lists) = io_form->get_elements_by_tag_name( name = 'T_TEXT' ).
+    DATA(lo_lists) = io_document->get_elements_by_tag_name_ns(
+      name = 'T_TEXT'
+      uri  = 'urn:sap-com:sdixml-ifr:2000' ).
     DO lo_lists->get_length( ) TIMES.
       DATA(lo_item) = lo_lists->get_item( sy-index - 1 )->get_first_child( ).
       WHILE lo_item IS BOUND.
