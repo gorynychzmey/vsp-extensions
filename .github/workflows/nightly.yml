@@ -25,9 +25,10 @@ jobs:
             repo: oisee/vibing-steampunk
             ref: main
             experimental: true
-          - name: extension API branch
+          # The branch vspx's core is cut from (go.mod pins a commit of it).
+          - name: vspx core branch
             repo: gorynychzmey/vibing-steampunk
-            ref: feat/mcpext-env
+            ref: local/vspx
             experimental: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
