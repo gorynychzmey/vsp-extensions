@@ -51,4 +51,4 @@ require (
 	modernc.org/sqlite v1.59.0 // indirect
 )
 
-replace github.com/oisee/vibing-steampunk => github.com/gorynychzmey/vibing-steampunk v1.6.1-0.20261209103143-8e0aed8deb80
+replace github.com/oisee/vibing-steampunk => github.com/gorynychzmey/vibing-steampunk v1.6.1-0.20261209121657-f508869e2a9d

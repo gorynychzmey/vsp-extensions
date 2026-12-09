@@ -6,7 +6,28 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/oisee/vibing-steampunk/pkg/vsp"
 )
+
+// profileOriginVar carries the profile's name for the start-up line across
+// the re-exec (reexec_unix.go): the new image has no --profile on its
+// command line, and vsp would otherwise report the logon as coming from the
+// process environment.
+const profileOriginVar = "VSPX_PROFILE_ORIGIN"
+
+// profileKeys are the variables a profile sets, for the start-up line.
+var profileKeys = []string{"SAP_URL", "SAP_USER", "SAP_CLIENT", "SAP_PASSWORD", "SAP_SYSTEM", "SAP_LANGUAGE",
+	"SAP_INSECURE", "SAP_ENABLE_TRANSPORTS", "SAP_ALLOW_TRANSPORTABLE_EDITS", "VSP_SYSTEMS_FILE"}
+
+// markProfileOrigin tells vsp that the profile's variables came from origin.
+func markProfileOrigin(origin string) {
+	for _, k := range profileKeys {
+		if _, ok := os.LookupEnv(k); ok {
+			vsp.SetEnvOrigin(k, origin)
+		}
+	}
+}
 
 // --profile <name> starts vspx on a system of ~/.vsp.json, as a launcher
 // script did before: it sets the logon (SAP_URL, SAP_USER, SAP_CLIENT,
@@ -199,8 +220,16 @@ func strayEnv(environ []string, keep map[string]string) []string {
 // flag given on the command line still wins.
 func applyProfile() error {
 	name, rest, err := cutProfile(os.Args[1:])
-	if err != nil || name == "" {
+	if err != nil {
 		return err
+	}
+	if name == "" {
+		// The image a profile run re-executed: name the profile again.
+		if origin := os.Getenv(profileOriginVar); origin != "" {
+			_ = os.Unsetenv(profileOriginVar)
+			markProfileOrigin(origin)
+		}
+		return nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -235,8 +264,13 @@ func applyProfile() error {
 	if err := os.Setenv("VSP_SYSTEMS_FILE", filepath.Join(home, ".vsp.json")); err != nil {
 		return err
 	}
+	origin := fmt.Sprintf("--profile %s, %s", name, filepath.Join(home, ".vsp.json"))
+	markProfileOrigin(origin)
 	os.Args = append(append([]string{os.Args[0]}, flags...), rest...)
 	if len(stray) > 0 {
+		if err := os.Setenv(profileOriginVar, origin); err != nil {
+			return err
+		}
 		// The resolved command line carries no --profile, so the new image
 		// runs vsp directly.
 		return reexec(os.Args, os.Environ())
